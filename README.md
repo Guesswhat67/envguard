@@ -1,16 +1,22 @@
 # envguard
 
-Zero-dependency Python CLI that catches leaked secrets, `.env` drift, tracked env files, and undocumented environment variables before they hit git history.
+Zero-dependency Python CLI that catches leaked secrets, `.env` drift, git history exposures, and undocumented environment variables across source code, Docker, and CI workflows.
 
-## Features
+## Capabilities
 
-- **Secret detection** across files and `git diff --cached` (`--staged`): AWS keys, GitHub tokens, Stripe live keys, OpenAI/Anthropic/Google keys, Slack/Hugging Face tokens, private key headers, database URIs with passwords, and high-entropy assignments.
-- **`.env` vs `.env.example` drift detection**: flags missing local keys, undocumented keys, duplicate definitions, syntax warnings, and real secrets accidentally committed inside `.env.example`.
-- **Polyglot code reference cross-check**: scans Python, JavaScript/TypeScript, Go, Kotlin/Java, and Rust source files (`os.environ`, `process.env`, `import.meta.env`, `os.Getenv`, `System.getenv`, `std::env::var`) to catch env vars used in code but omitted from `.env.example`.
-- **Git safety checks**: detects `.env` files already tracked by git or missing from `.gitignore`.
-- **Safe `.env.example` sync**: `envguard sync-example` appends missing keys with empty values—never copying real secret values.
-- **Pre-commit hook & CI formats**: supports `--format text`, `--format json`, and `--format github` annotations, plus one-command `install-hook`.
-- **Zero runtime dependencies**: Python 3.10+ standard library only.
+- **Secret detection (working tree, `--staged`, and `--history`)**:
+  - Identifies AWS keys, GitHub PATs, Stripe live keys, OpenAI/Anthropic/Google keys, Slack/Hugging Face tokens, PEM private key headers, DB URIs with embedded passwords, and high-entropy assignments.
+  - Scans `git diff --cached` in pre-commit hooks (`--staged`) and recent commit patches (`--history N`) to catch credentials removed in later commits but still exposed in git history.
+- **`.env` vs `.env.example` drift & hygiene**:
+  - Flags missing local keys, undocumented keys, duplicate definitions, syntax warnings, tracked `.env` files, missing `.gitignore` entries, and real credentials committed inside `.env.example`.
+- **Polyglot code + infra environment cross-check**:
+  - Extracts references from Python, JS/TS, Go, Kotlin/Java, Rust, `Dockerfile` (`ENV`/`ARG`), `docker-compose*.yml`, and `.github/workflows/*.yml`.
+  - Produces a unified coverage matrix (`envguard matrix`) showing where each variable is declared vs. consumed.
+- **Ignore rules & safe syncing**:
+  - Supports `.envguardignore` glob patterns plus inline `# envguard:ignore` comments.
+  - `envguard sync-example` appends missing keys to `.env.example` with empty values—never copying real secret values.
+- **CI & security reporting formats**:
+  - Outputs terminal text, JSON, GitHub Actions annotations, **SARIF v2.1.0** (`--format sarif`) for GitHub Code Scanning, and self-contained interactive **HTML** dashboards (`--format html --out report.html`).
 
 ## Installation
 
@@ -18,75 +24,58 @@ Zero-dependency Python CLI that catches leaked secrets, `.env` drift, tracked en
 pip install -e .
 ```
 
-Or run directly without installing:
+Or run directly with zero dependencies (Python 3.10+):
 
 ```bash
 PYTHONPATH=src python3 -m envguard check .
 ```
 
-## Quick Start
-
-Run a full repository audit:
+## CLI Usage
 
 ```bash
+# Audit repository (fails on errors)
 envguard check .
-```
 
-Fail on warnings as well as errors (useful in CI):
-
-```bash
+# Fail on warnings too (CI mode)
 envguard check . --strict
-```
 
-Scan only staged changes in a pre-commit hook:
-
-```bash
+# Scan staged git changes + last 50 commits
 envguard check --staged
-```
+envguard check . --history 50
 
-Install the git pre-commit hook automatically:
+# View cross-surface environment variable coverage matrix
+envguard matrix .
+envguard matrix . --format json
 
-```bash
+# Generate SARIF 2.1.0 or standalone HTML dashboard
+envguard check . --format sarif --out envguard.sarif
+envguard check . --format html --out envguard-report.html
+
+# Initialize .envguardignore + .env.example, sync keys, or install git hook
+envguard init
+envguard sync-example --dry-run
+envguard sync-example
 envguard install-hook
 ```
 
-Sync missing keys from `.env` and source code into `.env.example` without exposing values:
-
-```bash
-envguard sync-example --dry-run
-envguard sync-example
-```
-
-Emit JSON or GitHub Actions annotations:
-
-```bash
-envguard check . --format json
-envguard check . --format github
-```
-
-## Ignoring Intentional Test Strings
-
-Add `# envguard:ignore` on a line containing a deliberate dummy value:
-
-```python
-DUMMY_KEY = "example_only"  # envguard:ignore
-```
-
-## Project Layout
+## Architecture
 
 ```text
 src/envguard/
-  auditor.py     # Orchestrates secrets, gitignore, .env drift, and code cross-checks
-  cli.py         # Subcommands: check, sync-example, install-hook
-  code_refs.py   # Polyglot env var extraction across Python, JS/TS, Go, JVM, Rust
+  auditor.py     # Orchestrates secrets, gitignore, .env drift, history, and matrix
+  cli.py         # Subcommands: check, matrix, sync-example, init, install-hook
+  code_refs.py   # Polyglot env var extraction (Python, JS/TS, Go, JVM, Rust, Docker, CI)
   entropy.py     # Shannon entropy and placeholder filtering
   env_parser.py  # Strict .env parser (quotes, exports, inline comments, duplicates)
-  formatter.py   # Text, JSON, and GitHub Actions renderers
-  models.py      # Finding, EnvFile, and AuditReport dataclasses
-  patterns.py    # Curated secret regexes and generic credential patterns
-  scanner.py     # Repo file walker and staged git diff scanner
+  formatter.py   # Text, JSON, GitHub Actions, SARIF 2.1.0, Matrix, and HTML renderers
+  history.py     # Git commit history secret scanner
+  ignore.py      # .envguardignore glob matcher
+  models.py      # Finding, EnvFile, EnvMatrixRow, and AuditReport models
+  patterns.py    # Curated secret signatures and generic assignment detectors
+  scanner.py     # Repo walker, unified diff parser, and line scanner
 tests/
   test_envguard.py
+  test_advanced_features.py
 ```
 
 ## Running Tests

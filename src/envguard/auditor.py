@@ -1,14 +1,16 @@
-"""Orchestrates secret scanning, .env drift checks, gitignore safety, and code cross-checks."""
+"""Orchestrates secret scanning, .env drift checks, gitignore safety, history, and matrix."""
 
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
 
-from envguard.code_refs import collect_code_env_refs
+from envguard.code_refs import CodeEnvRef, collect_code_env_refs
 from envguard.entropy import looks_like_placeholder, mask_secret
 from envguard.env_parser import load_env_file
-from envguard.models import AuditReport, EnvFile, Finding, Severity
+from envguard.history import scan_git_history
+from envguard.ignore import IgnoreRules
+from envguard.models import AuditReport, EnvFile, EnvMatrixRow, Finding, Severity
 from envguard.patterns import SECRET_PATTERNS
 from envguard.scanner import is_env_filename, iter_repo_files, scan_file, scan_staged_diff
 
@@ -132,13 +134,55 @@ def _check_env_hygiene(env_file: EnvFile, is_example: bool) -> list[Finding]:
     return findings
 
 
-def run_audit(root: Path, staged_only: bool = False) -> AuditReport:
-    """Run full secret, gitignore, .env drift, and code reference checks."""
+def build_env_matrix(
+    example_keys: set[str],
+    local_keys: set[str],
+    refs: dict[str, list[CodeEnvRef]],
+) -> list[EnvMatrixRow]:
+    """Compute a unified coverage matrix across .env.example, .env, code, and infra."""
+    code_keys = {k for k, lst in refs.items() if any(r.source_kind == "code" for r in lst)}
+    infra_keys = {k for k, lst in refs.items() if any(r.source_kind == "infra" for r in lst)}
+    all_keys = sorted(example_keys | local_keys | code_keys | infra_keys)
+
+    rows: list[EnvMatrixRow] = []
+    for name in all_keys:
+        ex = name in example_keys
+        loc = name in local_keys
+        cd = name in code_keys
+        inf = name in infra_keys
+        if (cd or inf) and not ex and example_keys:
+            status = "UNDOCUMENTED"
+        elif ex and local_keys and not loc:
+            status = "MISSING_LOCAL"
+        elif ex and not (cd or inf) and (code_keys or infra_keys):
+            status = "UNUSED"
+        else:
+            status = "OK"
+        rows.append(
+            EnvMatrixRow(
+                name=name,
+                in_example=ex,
+                in_local=loc,
+                in_code=cd,
+                in_infra=inf,
+                status=status,
+            )
+        )
+    return rows
+
+
+def run_audit(
+    root: Path,
+    staged_only: bool = False,
+    history_commits: int = 0,
+) -> AuditReport:
+    """Run full secret, gitignore, .env drift, history, and code reference checks."""
     root = root.resolve()
+    ignore_rules = IgnoreRules.from_root(root)
     findings: list[Finding] = []
 
     if staged_only:
-        staged_findings, files_scanned = scan_staged_diff(root)
+        staged_findings, files_scanned = scan_staged_diff(root, ignore_rules=ignore_rules)
         return AuditReport(
             root=str(root),
             files_scanned=files_scanned,
@@ -148,13 +192,19 @@ def run_audit(root: Path, staged_only: bool = False) -> AuditReport:
         )
 
     files_scanned = 0
-    for path in iter_repo_files(root):
+    for path in iter_repo_files(root, ignore_rules=ignore_rules):
         files_scanned += 1
         rel = str(path.relative_to(root))
-        # Skip secret scan on local untracked .env itself unless checking example files.
         if is_env_filename(path.name):
             continue
         findings.extend(scan_file(path, display_path=rel))
+
+    commits_scanned = 0
+    if history_commits > 0:
+        history_findings, commits_scanned = scan_git_history(
+            root, max_commits=history_commits, ignore_rules=ignore_rules
+        )
+        findings.extend(history_findings)
 
     example_path = _find_example_file(root)
     local_env_paths = [
@@ -172,19 +222,20 @@ def run_audit(root: Path, staged_only: bool = False) -> AuditReport:
         findings.extend(_check_env_hygiene(example_env, is_example=True))
 
     local_envs: list[EnvFile] = []
+    local_keys: set[str] = set()
     for env_path in local_env_paths:
         rel_env = str(env_path.relative_to(root))
         env_files_checked.append(rel_env)
         parsed = load_env_file(env_path, display_path=rel_env)
         local_envs.append(parsed)
+        local_keys.update(parsed.entries)
         findings.extend(_check_env_hygiene(parsed, is_example=False))
 
-    # Compare local .env against .env.example.
+    example_keys = set(example_env.entries) if example_env is not None else set()
     if example_env is not None:
-        example_keys = set(example_env.entries)
         for local_env in local_envs:
-            local_keys = set(local_env.entries)
-            for missing in sorted(example_keys - local_keys):
+            keys_here = set(local_env.entries)
+            for missing in sorted(example_keys - keys_here):
                 findings.append(
                     Finding(
                         rule="env.missing_in_local",
@@ -194,7 +245,7 @@ def run_audit(root: Path, staged_only: bool = False) -> AuditReport:
                         hint=f"Add {missing}= to {local_env.path} before running locally.",
                     )
                 )
-            for undocumented in sorted(local_keys - example_keys):
+            for undocumented in sorted(keys_here - example_keys):
                 findings.append(
                     Finding(
                         rule="env.undocumented_in_example",
@@ -206,51 +257,57 @@ def run_audit(root: Path, staged_only: bool = False) -> AuditReport:
                     )
                 )
 
-    code_refs = collect_code_env_refs(root)
+    code_refs = collect_code_env_refs(root, ignore_rules=ignore_rules)
     if example_env is not None:
-        example_keys = set(example_env.entries)
         for var_name in sorted(set(code_refs) - example_keys):
             first_ref = code_refs[var_name][0]
             findings.append(
                 Finding(
                     rule="code.undocumented_env_var",
                     severity=Severity.WARNING,
-                    message=f"Code reads '{var_name}' but it is absent from {example_env.path}",
+                    message=f"{first_ref.source_kind.title()} references '{var_name}' but it is absent from {example_env.path}",
                     file=first_ref.file,
                     line=first_ref.line,
                     hint=f"Document '{var_name}=' in {example_env.path} or run 'envguard sync-example'.",
                 )
             )
         for unused in sorted(example_keys - set(code_refs)):
-            # Only emit info if source code refs were actually detected in the repo.
             if code_refs:
                 entry = example_env.entries[unused]
                 findings.append(
                     Finding(
                         rule="env.unused_example_key",
                         severity=Severity.INFO,
-                        message=f"'{unused}' in {example_env.path} has no detected code reference",
+                        message=f"'{unused}' in {example_env.path} has no detected code or infra reference",
                         file=example_env.path,
                         line=entry.line,
                     )
                 )
 
+    matrix = build_env_matrix(example_keys=example_keys, local_keys=local_keys, refs=code_refs)
     return AuditReport(
         root=str(root),
         files_scanned=files_scanned,
         env_files_checked=env_files_checked,
         code_refs_found=len(code_refs),
         findings=findings,
+        matrix=matrix,
+        commits_scanned=commits_scanned,
     )
 
 
 def sync_env_example(root: Path, dry_run: bool = False) -> tuple[Path, list[str]]:
-    """Safely append missing keys from .env and code refs to .env.example without secret values."""
+    """Safely append missing keys from .env and code/infra refs to .env.example."""
     root = root.resolve()
+    ignore_rules = IgnoreRules.from_root(root)
     example_path = _find_example_file(root) or (root / ".env.example")
-    existing = load_env_file(example_path, display_path=example_path.name) if example_path.is_file() else EnvFile(example_path.name)
+    existing = (
+        load_env_file(example_path, display_path=example_path.name)
+        if example_path.is_file()
+        else EnvFile(example_path.name)
+    )
 
-    discovered_keys: set[str] = set(collect_code_env_refs(root))
+    discovered_keys: set[str] = set(collect_code_env_refs(root, ignore_rules=ignore_rules))
     local_env = root / ".env"
     if local_env.is_file():
         discovered_keys.update(load_env_file(local_env, display_path=".env").entries)

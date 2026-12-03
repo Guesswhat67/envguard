@@ -1,4 +1,4 @@
-"""Extract referenced environment variables across polyglot source files."""
+"""Extract referenced environment variables across source code, Docker, and CI configs."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from envguard.ignore import IgnoreRules
 from envguard.scanner import iter_repo_files
 
-# Standard runtime/CI variables developers rarely define in .env.example.
 BUILTIN_ENV_VARS: frozenset[str] = frozenset(
     {
         "PATH",
@@ -31,6 +31,7 @@ BUILTIN_ENV_VARS: frozenset[str] = frozenset(
         "VIRTUAL_ENV",
         "TZ",
         "NO_COLOR",
+        "PORT",
     }
 )
 
@@ -60,6 +61,15 @@ _RUST_PATTERNS = (
     re.compile(r"""env!\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)"""),
 )
 
+_DOCKER_PATTERNS = (
+    re.compile(r"""^\s*(?:ENV|ARG)\s+([A-Za-z_][A-Za-z0-9_]*)\b"""),
+)
+
+_YAML_ENV_PATTERNS = (
+    re.compile(r"""\$\{\{\s*(?:secrets|vars|env)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}"""),
+    re.compile(r"""\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-+?][^}]*)?\}"""),
+)
+
 _PATTERNS_BY_EXT: dict[str, tuple[re.Pattern[str], ...]] = {
     ".py": _PY_PATTERNS,
     ".js": _JS_PATTERNS,
@@ -78,24 +88,47 @@ _PATTERNS_BY_EXT: dict[str, tuple[re.Pattern[str], ...]] = {
 
 @dataclass(frozen=True)
 class CodeEnvRef:
-    """Location where source code reads an environment variable."""
+    """Location where code, Docker, or CI config references an environment variable."""
 
     name: str
     file: str
     line: int
+    source_kind: str = "code"  # "code" or "infra"
 
 
-def collect_code_env_refs(root: Path) -> dict[str, list[CodeEnvRef]]:
-    """Map environment variable names to their source code call sites."""
+def _classify_patterns(path: Path, rel: str) -> tuple[tuple[re.Pattern[str], ...], str] | None:
+    name_lower = path.name.lower()
+    if name_lower == "dockerfile" or name_lower.startswith("dockerfile."):
+        return _DOCKER_PATTERNS, "infra"
+    if path.suffix.lower() in {".yml", ".yaml"}:
+        if (
+            "docker-compose" in name_lower
+            or name_lower in {"compose.yml", "compose.yaml"}
+            or rel.startswith(".github/workflows/")
+        ):
+            return _YAML_ENV_PATTERNS, "infra"
+        return None
+    patterns = _PATTERNS_BY_EXT.get(path.suffix.lower())
+    if patterns:
+        return patterns, "code"
+    return None
+
+
+def collect_code_env_refs(
+    root: Path, ignore_rules: IgnoreRules | None = None
+) -> dict[str, list[CodeEnvRef]]:
+    """Map environment variable names to their code and infra call sites."""
     refs: dict[str, list[CodeEnvRef]] = {}
-    for path in iter_repo_files(root):
-        patterns = _PATTERNS_BY_EXT.get(path.suffix.lower())
-        if not patterns:
-            continue
+    for path in iter_repo_files(root, ignore_rules=ignore_rules):
         rel = str(path.relative_to(root))
-        # Skip unit tests so test fixtures do not pollute app config requirements.
         if rel.startswith("tests/") or "/tests/" in rel or rel.endswith(("_test.go", ".test.ts", ".test.js")):
             continue
+
+        resolved = _classify_patterns(path, rel)
+        if not resolved:
+            continue
+        patterns, source_kind = resolved
+
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -108,6 +141,6 @@ def collect_code_env_refs(root: Path) -> dict[str, list[CodeEnvRef]]:
                     if var_name in BUILTIN_ENV_VARS:
                         continue
                     refs.setdefault(var_name, []).append(
-                        CodeEnvRef(name=var_name, file=rel, line=line_no)
+                        CodeEnvRef(name=var_name, file=rel, line=line_no, source_kind=source_kind)
                     )
     return refs

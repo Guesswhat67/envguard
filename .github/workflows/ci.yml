@@ -14,10 +14,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run unit tests
         run: PYTHONPATH=src python3 -m unittest discover -s tests -v
-      - name: Run envguard self-check
-        run: PYTHONPATH=src python3 -m envguard check . --strict --format github
+      - name: Run strict self-audit with git history
+        run: PYTHONPATH=src python3 -m envguard check . --strict --history 20 --format github
+      - name: Validate SARIF output
+        run: |
+          PYTHONPATH=src python3 -m envguard check . --format sarif --out /tmp/envguard.sarif
+          python3 -c "import json; d=json.load(open('/tmp/envguard.sarif')); assert d['version']=='2.1.0'"

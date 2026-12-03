@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import json
 import stat
 from pathlib import Path
 from typing import Sequence
 
 from envguard import __version__
 from envguard.auditor import run_audit, sync_env_example
-from envguard.formatter import format_github, format_json, format_text
+from envguard.formatter import (
+    format_github,
+    format_html,
+    format_json,
+    format_matrix,
+    format_sarif,
+    format_text,
+)
 
 _HOOK_SNIPPET = """#!/usr/bin/env sh
 # Installed by envguard
@@ -20,39 +28,73 @@ else
 fi
 """
 
+_DEFAULT_IGNORE = """# Paths skipped by envguard
+*.min.js
+fixtures/
+"""
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="envguard",
-        description="Catch secret leaks, .env drift, and undocumented env vars before commit.",
+        description="Catch secret leaks, .env drift, history exposures, and undocumented env vars.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    check_p = sub.add_parser("check", help="Audit repository or staged git diff")
+    check_p = sub.add_parser("check", help="Audit repository, staged diff, or git history")
     check_p.add_argument("path", nargs="?", default=".", help="Repository path (default: .)")
     check_p.add_argument("--staged", action="store_true", help="Scan staged git diff only")
     check_p.add_argument(
+        "--history",
+        nargs="?",
+        const=50,
+        type=int,
+        default=0,
+        metavar="N",
+        help="Also scan the last N git commits for leaked secrets (default 50 when flag is passed)",
+    )
+    check_p.add_argument(
         "--format",
-        choices=("text", "json", "github"),
+        choices=("text", "json", "github", "sarif", "html"),
         default="text",
         help="Output format (default: text)",
     )
+    check_p.add_argument("--out", help="Write report output to a file instead of stdout")
     check_p.add_argument(
         "--strict",
         action="store_true",
         help="Exit non-zero on warnings as well as errors",
     )
 
+    matrix_p = sub.add_parser("matrix", help="Display env variable coverage across .env, code, and infra")
+    matrix_p.add_argument("path", nargs="?", default=".", help="Repository path (default: .)")
+    matrix_p.add_argument("--format", choices=("text", "json"), default="text")
+
     sync_p = sub.add_parser("sync-example", help="Add missing env keys to .env.example safely")
     sync_p.add_argument("path", nargs="?", default=".", help="Repository path (default: .)")
     sync_p.add_argument("--dry-run", action="store_true", help="Preview keys without writing")
+
+    init_p = sub.add_parser("init", help="Initialize .envguardignore and .env.example if missing")
+    init_p.add_argument("path", nargs="?", default=".", help="Repository path (default: .)")
 
     hook_p = sub.add_parser("install-hook", help="Install git pre-commit hook for staged checks")
     hook_p.add_argument("path", nargs="?", default=".", help="Repository path (default: .)")
     hook_p.add_argument("--force", action="store_true", help="Overwrite an existing pre-commit hook")
 
     return parser
+
+
+def _render_check_output(report, fmt: str) -> str:
+    if fmt == "json":
+        return format_json(report)
+    if fmt == "github":
+        return format_github(report)
+    if fmt == "sarif":
+        return format_sarif(report)
+    if fmt == "html":
+        return format_html(report)
+    return format_text(report)
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -62,21 +104,34 @@ def _cmd_check(args: argparse.Namespace) -> int:
         return 2
 
     try:
-        report = run_audit(root, staged_only=args.staged)
+        report = run_audit(root, staged_only=args.staged, history_commits=args.history)
     except RuntimeError as exc:
         print(f"envguard: {exc}")
         return 2
 
-    if args.format == "json":
-        print(format_json(report))
-    elif args.format == "github":
-        rendered = format_github(report)
-        if rendered:
-            print(rendered)
-    else:
-        print(format_text(report))
+    rendered = _render_check_output(report, args.format)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + ("\n" if rendered and not rendered.endswith("\n") else ""), encoding="utf-8")
+        print(f"Wrote {args.format} report to {out_path}")
+    elif rendered:
+        print(rendered)
 
     return 1 if report.has_blocking_issues(fail_on_warning=args.strict) else 0
+
+
+def _cmd_matrix(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    if not root.exists():
+        print(f"envguard: path not found: {root}")
+        return 2
+    report = run_audit(root)
+    if args.format == "json":
+        print(json.dumps([r.to_dict() for r in report.matrix], indent=2))
+    else:
+        print(format_matrix(report))
+    return 0
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
@@ -87,6 +142,26 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         return 0
     verb = "Would add" if args.dry_run else "Added"
     print(f"{verb} {len(added)} key(s) to {example_path.name}: {', '.join(added)}")
+    return 0
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    root = Path(args.path).resolve()
+    created: list[str] = []
+    ignore_path = root / ".envguardignore"
+    if not ignore_path.exists():
+        ignore_path.write_text(_DEFAULT_IGNORE, encoding="utf-8")
+        created.append(".envguardignore")
+    example_path = root / ".env.example"
+    if not example_path.exists():
+        _, added = sync_env_example(root)
+        if not added:
+            example_path.write_text("# Environment variables required by this project\n", encoding="utf-8")
+        created.append(".env.example")
+    if created:
+        print(f"Initialized: {', '.join(created)}")
+    else:
+        print("envguard config files already exist.")
     return 0
 
 
@@ -115,8 +190,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "check":
         return _cmd_check(args)
+    if args.command == "matrix":
+        return _cmd_matrix(args)
     if args.command == "sync-example":
         return _cmd_sync(args)
+    if args.command == "init":
+        return _cmd_init(args)
     if args.command == "install-hook":
         return _cmd_install_hook(args)
     return 2
