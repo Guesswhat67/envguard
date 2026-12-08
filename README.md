@@ -5,7 +5,7 @@ Zero-dependency Python CLI that catches leaked secrets, `.env` drift, git histor
 ## Capabilities
 
 - **Secret detection (working tree, `--staged`, and `--history`)**:
-  - Identifies AWS keys, GitHub PATs, Stripe live keys, OpenAI/Anthropic/Google keys, Slack/Hugging Face tokens, PEM private key headers, DB URIs with embedded passwords, and high-entropy assignments.
+  - Identifies AWS keys, GitHub PATs, Stripe live keys, xAI/Grok, OpenAI, Anthropic, and Google keys, Slack/Hugging Face tokens, PEM private key headers, DB URIs with embedded passwords, and high-entropy assignments.
   - Scans `git diff --cached` in pre-commit hooks (`--staged`) and recent commit patches (`--history N`) to catch credentials removed in later commits but still exposed in git history.
 - **`.env` vs `.env.example` drift & hygiene**:
   - Flags missing local keys, undocumented keys, duplicate definitions, syntax warnings, tracked `.env` files, missing `.gitignore` entries, and real credentials committed inside `.env.example`.
@@ -17,6 +17,9 @@ Zero-dependency Python CLI that catches leaked secrets, `.env` drift, git histor
   - `envguard sync-example` appends missing keys to `.env.example` with empty values—never copying real secret values.
 - **CI & security reporting formats**:
   - Outputs terminal text, JSON, GitHub Actions annotations, **SARIF v2.1.0** (`--format sarif`) for GitHub Code Scanning, and self-contained interactive **HTML** dashboards (`--format html --out report.html`).
+
+- **MCP Server for AI Coding Agents (`envguard mcp`)**:
+  - Zero-dependency stdio Model Context Protocol (MCP) server exposing `envguard_check`, `envguard_matrix`, and `envguard_sync_example` so coding agents (Grok Build, Cursor, Claude) audit repos before committing or leaking `.env` secrets.
 
 ## Installation
 
@@ -56,6 +59,24 @@ envguard init
 envguard sync-example --dry-run
 envguard sync-example
 envguard install-hook
+
+# Start stdio MCP server for Grok Build / coding agents
+envguard mcp
+```
+
+## MCP Integration (Grok Build / Coding Agents)
+
+Add `envguard` to your MCP client configuration so your agent can check for leaked xAI/Grok keys and `.env` drift automatically:
+
+```json
+{
+  "mcpServers": {
+    "envguard": {
+      "command": "envguard",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ## Architecture
@@ -63,19 +84,21 @@ envguard install-hook
 ```text
 src/envguard/
   auditor.py     # Orchestrates secrets, gitignore, .env drift, history, and matrix
-  cli.py         # Subcommands: check, matrix, sync-example, init, install-hook
+  cli.py         # Subcommands: check, matrix, sync-example, init, install-hook, mcp
   code_refs.py   # Polyglot env var extraction (Python, JS/TS, Go, JVM, Rust, Docker, CI)
   entropy.py     # Shannon entropy and placeholder filtering
   env_parser.py  # Strict .env parser (quotes, exports, inline comments, duplicates)
   formatter.py   # Text, JSON, GitHub Actions, SARIF 2.1.0, Matrix, and HTML renderers
   history.py     # Git commit history secret scanner
   ignore.py      # .envguardignore glob matcher
+  mcp_server.py  # Zero-dependency stdio MCP server for coding agents
   models.py      # Finding, EnvFile, EnvMatrixRow, and AuditReport models
   patterns.py    # Curated secret signatures and generic assignment detectors
   scanner.py     # Repo walker, unified diff parser, and line scanner
 tests/
   test_envguard.py
   test_advanced_features.py
+  test_mcp_and_xai.py
 ```
 
 ## Running Tests

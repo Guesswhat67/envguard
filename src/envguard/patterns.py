@@ -47,6 +47,11 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         regex=re.compile(r"\b(AIza[0-9A-Za-z_-]{35})\b"),
     ),
     SecretPattern(
+        rule="secret.xai_api_key",
+        description="xAI / Grok API Key",
+        regex=re.compile(r"\b(xai-[A-Za-z0-9_-]{32,})\b"),
+    ),
+    SecretPattern(
         rule="secret.slack_token",
         description="Slack Bot or User Token",
         regex=re.compile(r"\b(xox[baprs]-[0-9A-Za-z-]{10,})\b"),

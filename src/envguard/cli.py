@@ -18,6 +18,7 @@ from envguard.formatter import (
     format_sarif,
     format_text,
 )
+from envguard.mcp_server import serve_mcp
 
 _HOOK_SNIPPET = """#!/usr/bin/env sh
 # Installed by envguard
@@ -81,6 +82,8 @@ def _build_parser() -> argparse.ArgumentParser:
     hook_p = sub.add_parser("install-hook", help="Install git pre-commit hook for staged checks")
     hook_p.add_argument("path", nargs="?", default=".", help="Repository path (default: .)")
     hook_p.add_argument("--force", action="store_true", help="Overwrite an existing pre-commit hook")
+
+    sub.add_parser("mcp", help="Run zero-dependency stdio MCP server for coding agents (Grok Build, Cursor, Claude)")
 
     return parser
 
@@ -198,4 +201,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_init(args)
     if args.command == "install-hook":
         return _cmd_install_hook(args)
+    if args.command == "mcp":
+        return serve_mcp()
     return 2
