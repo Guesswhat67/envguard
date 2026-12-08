@@ -18,7 +18,9 @@ from envguard.formatter import (
     format_sarif,
     format_text,
 )
+from envguard.grok_explain import DEFAULT_GROK_MODEL, explain_findings
 from envguard.mcp_server import serve_mcp
+from envguard.mcp_setup import setup_mcp_configs
 
 _HOOK_SNIPPET = """#!/usr/bin/env sh
 # Installed by envguard
@@ -84,6 +86,17 @@ def _build_parser() -> argparse.ArgumentParser:
     hook_p.add_argument("--force", action="store_true", help="Overwrite an existing pre-commit hook")
 
     sub.add_parser("mcp", help="Run zero-dependency stdio MCP server for coding agents (Grok Build, Cursor, Claude)")
+
+    explain_p = sub.add_parser("explain", help="Audit and ask Grok (xAI) for redacted remediation steps")
+    explain_p.add_argument("path", nargs="?", default=".", help="Repository path (default: .)")
+    explain_p.add_argument("--staged", action="store_true", help="Scan staged git diff only")
+    explain_p.add_argument("--history", nargs="?", const=50, type=int, default=0, metavar="N")
+    explain_p.add_argument("--model", default=DEFAULT_GROK_MODEL, help=f"xAI model (default: {DEFAULT_GROK_MODEL})")
+
+    setup_p = sub.add_parser("setup-mcp", help="Install envguard MCP config for Grok Build, Cursor, or Claude")
+    setup_p.add_argument("--client", choices=("grok", "cursor", "claude", "all"), default="grok")
+    setup_p.add_argument("--uvx", action="store_true", help="Use 'uvx envguard mcp' instead of 'envguard mcp'")
+    setup_p.add_argument("--dry-run", action="store_true", help="Preview config paths without writing")
 
     return parser
 
@@ -188,6 +201,32 @@ def _cmd_install_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_explain(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    if not root.exists():
+        print(f"envguard: path not found: {root}")
+        return 2
+    try:
+        report = run_audit(root, staged_only=args.staged, history_commits=args.history)
+        advice = explain_findings(report, model=args.model)
+    except RuntimeError as exc:
+        print(f"envguard: {exc}")
+        return 2
+    print(advice)
+    return 1 if report.has_blocking_issues(fail_on_warning=False) else 0
+
+
+def _cmd_setup_mcp(args: argparse.Namespace) -> int:
+    try:
+        results = setup_mcp_configs(client=args.client, use_uvx=args.uvx, dry_run=args.dry_run)
+    except (ValueError, json.JSONDecodeError) as exc:
+        print(f"envguard: {exc}")
+        return 2
+    for cfg_path, action in results:
+        print(f"{action}: {cfg_path}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -203,4 +242,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_install_hook(args)
     if args.command == "mcp":
         return serve_mcp()
+    if args.command == "explain":
+        return _cmd_explain(args)
+    if args.command == "setup-mcp":
+        return _cmd_setup_mcp(args)
     return 2

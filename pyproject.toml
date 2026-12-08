@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "envguard"
-version = "0.1.0"
+version = "0.1.1"
 description = "Zero-dependency CLI to catch secret leaks, .env drift, and dead env vars before commit."
 readme = "README.md"
 license = { text = "MIT" }

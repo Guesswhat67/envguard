@@ -1,6 +1,8 @@
 # envguard
 
-Zero-dependency Python CLI that catches leaked secrets, `.env` drift, git history exposures, and undocumented environment variables across source code, Docker, and CI workflows.
+[![CI](https://github.com/Guesswhat67/envguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Guesswhat67/envguard/actions/workflows/ci.yml)
+
+Zero-dependency Python CLI and MCP server that catches leaked secrets (including xAI/Grok keys), `.env` drift, git history exposures, and undocumented environment variables across source code, Docker, and CI workflows.
 
 ## Capabilities
 
@@ -21,15 +23,21 @@ Zero-dependency Python CLI that catches leaked secrets, `.env` drift, git histor
 - **MCP Server for AI Coding Agents (`envguard mcp`)**:
   - Zero-dependency stdio Model Context Protocol (MCP) server exposing `envguard_check`, `envguard_matrix`, and `envguard_sync_example` so coding agents (Grok Build, Cursor, Claude) audit repos before committing or leaking `.env` secrets.
 
+- **Optional Grok Remediation (`envguard explain`)**:
+  - Uses `XAI_API_KEY` (stdlib `urllib`, zero extra dependencies) to send redacted finding metadata to Grok and return concrete rotation and cleanup steps—never sending raw secret values.
+
 ## Installation
 
 ```bash
-pip install -e .
+pip install envguard
+# or run without installing:
+uvx envguard mcp
 ```
 
-Or run directly with zero dependencies (Python 3.10+):
+Or install from source (Python 3.10+):
 
 ```bash
+pip install -e .
 PYTHONPATH=src python3 -m envguard check .
 ```
 
@@ -60,8 +68,13 @@ envguard sync-example --dry-run
 envguard sync-example
 envguard install-hook
 
-# Start stdio MCP server for Grok Build / coding agents
+# Start stdio MCP server or auto-configure Grok Build / Cursor / Claude
 envguard mcp
+envguard setup-mcp --client grok
+envguard setup-mcp --client all --uvx
+
+# Ask Grok for redacted remediation steps (requires XAI_API_KEY)
+envguard explain .
 ```
 
 ## MCP Integration (Grok Build / Coding Agents)
@@ -89,9 +102,11 @@ src/envguard/
   entropy.py     # Shannon entropy and placeholder filtering
   env_parser.py  # Strict .env parser (quotes, exports, inline comments, duplicates)
   formatter.py   # Text, JSON, GitHub Actions, SARIF 2.1.0, Matrix, and HTML renderers
+  grok_explain.py # Optional stdlib-only Grok (xAI) redacted remediation advisor
   history.py     # Git commit history secret scanner
   ignore.py      # .envguardignore glob matcher
   mcp_server.py  # Zero-dependency stdio MCP server for coding agents
+  mcp_setup.py   # Auto-configures mcpServers.envguard for Grok Build, Cursor, Claude
   models.py      # Finding, EnvFile, EnvMatrixRow, and AuditReport models
   patterns.py    # Curated secret signatures and generic assignment detectors
   scanner.py     # Repo walker, unified diff parser, and line scanner
