@@ -29,9 +29,9 @@ Zero-dependency Python CLI and MCP server that catches leaked secrets (including
 ## Installation
 
 ```bash
-pip install envguard
+pip install git+https://github.com/Guesswhat67/envguard.git
 # or run without installing:
-uvx envguard mcp
+uvx --from git+https://github.com/Guesswhat67/envguard.git envguard mcp
 ```
 
 Or install from source (Python 3.10+):
